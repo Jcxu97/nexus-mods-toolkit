@@ -144,8 +144,11 @@ For download, the library:
 
 1. Resolves `mod_id → file_id` via Nexus's public REST API (free-tier
    compatible — the API call itself doesn't require Premium).
-2. Opens the mod's Files tab in the agent tab and clicks `Slow download`.
-3. Captures the signed CDN URL via `Page.downloadWillBegin` over CDP.
+2. Premium key: asks the API for the download link and takes the
+   `Nexus CDN` (Cloudflare) entry. No browser is used.
+3. Free account (HTTP 403) or no key: opens the mod's Files tab in the
+   agent tab, clicks `Slow download`, and captures the signed CDN URL via
+   `Page.downloadWillBegin` over CDP.
 4. Fetches the URL with stdlib `urllib`. The signed URL is
    self-authenticating, so no cookies / headers / proxies are needed.
 
@@ -173,7 +176,7 @@ nexus-mods-toolkit/
 │   ├── __init__.py     # Public API
 │   ├── upload.py       # Create draft + 5-step wizard + publish
 │   ├── update.py       # Push a new file as a brand-new entry
-│   ├── download.py     # Slow-download capture + urllib fetch
+│   ├── download.py     # Premium API link or Slow-download capture, then urllib fetch
 │   └── _browser.py     # browser-harness session helpers
 ├── examples/           # Runnable scripts
 ├── docs/
@@ -187,9 +190,9 @@ nexus-mods-toolkit/
 ## FAQ
 
 **Why not the official Nexus REST API?**
-The REST API's download endpoint requires a **Premium** subscription. For
-free-tier users the only path to a mod's bytes is the Slow-download
-button, which this library automates. The upload / update endpoints
+The library uses it for downloads when your key is Premium. The download
+endpoint returns HTTP 403 for free accounts. For them the only path to a
+mod's bytes is the Slow-download button, which this library automates. The upload / update endpoints
 (`/v1/games/.../mods/.../upload`) aren't documented and don't seem to
 exist for non-Premium users either.
 

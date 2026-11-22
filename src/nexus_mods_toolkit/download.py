@@ -1,11 +1,15 @@
-"""Download a single Nexus mod file via the slow-download flow.
+"""Download a single Nexus mod file.
 
-Why we don't use the public API for the file bytes
---------------------------------------------------
+Premium accounts: the API path
+------------------------------
 
 The Nexus REST API endpoint ``/games/{game}/mods/{mod_id}/files/{file_id}/download_link.json``
-returns a signed CDN URL — but only for **Premium** accounts. Free accounts
-get HTTP 403.
+returns a signed CDN URL, but only for **Premium** accounts. Free accounts
+get HTTP 403. For Premium we take the ``Nexus CDN`` entry (Cloudflare). The
+regional premium servers can be very slow on some networks.
+
+Free accounts: the slow-download flow
+-------------------------------------
 
 What still works for free accounts: the user-facing **Slow download** button
 on the mod's Files tab calls a private endpoint that returns the same kind
@@ -32,6 +36,7 @@ import shutil
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -55,17 +60,19 @@ def download_mod(
     """Download a mod's main file (or a specific ``file_id``) to ``dest_dir``.
 
     If ``file_id`` is omitted, the latest primary main file is resolved
-    via the public Nexus API. The API call only needs the mod's metadata —
-    it does NOT need a Premium subscription. The actual download bytes go
-    through the Slow-download flow (free-tier compatible).
+    via the public Nexus API. With a Premium API key the bytes come from the
+    API download link. Without Premium (HTTP 403) or without a key, the
+    bytes go through the Slow-download flow in the browser.
 
     Returns the local Path of the downloaded file.
     """
     out_dir = Path(dest_dir) if dest_dir else Path.cwd()
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    key = api_key or _find_api_key()
+    file_name = ""
     if file_id is None:
-        key = api_key or _resolve_api_key()
+        key = key or _resolve_api_key()
         meta = _api_get(f"/games/{game}/mods/{mod_id}.json", key)
         files = _api_get(f"/games/{game}/mods/{mod_id}/files.json?category=main", key).get("files", [])
         if not files:
@@ -73,6 +80,7 @@ def download_mod(
         primary = next((f for f in files if f.get("is_primary")), None)
         chosen = primary or max(files, key=lambda f: f.get("uploaded_timestamp", 0))
         file_id = int(chosen["file_id"])
+        file_name = chosen.get("file_name", "")
         suggested_ext = ".zip"
         nice_name = _safe(meta.get("name", str(mod_id)))
         version = str(meta.get("version", "x"))
@@ -81,7 +89,16 @@ def download_mod(
         nice_name = str(mod_id)
         version = "x"
 
-    dl_url, dl_name = _capture_signed_url(mod_id, file_id, game=game, timeout=timeout)
+    dl_url = None
+    if key:
+        try:
+            dl_url = _premium_url(mod_id, file_id, game=game, api_key=key)
+            dl_name = file_name or _api_get(f"/games/{game}/mods/{mod_id}/files/{file_id}.json", key).get("file_name", "")
+        except RuntimeError as e:
+            if "HTTP 403" not in str(e):
+                raise
+    if dl_url is None:
+        dl_url, dl_name = _capture_signed_url(mod_id, file_id, game=game, timeout=timeout)
     suffix = Path(dl_name).suffix or suggested_ext
     target = out_dir / f"{mod_id}_{nice_name}_v{version}{suffix}"
     _http_download(dl_url, target)
@@ -89,6 +106,11 @@ def download_mod(
 
 
 # ---- internals -----------------------------------------------------------
+
+def _premium_url(mod_id: int, file_id: int, *, game: str, api_key: str) -> str:
+    links = _api_get(f"/games/{game}/mods/{mod_id}/files/{file_id}/download_link.json", api_key)
+    return next((d["URI"] for d in links if d.get("short_name") == "Nexus CDN"), links[0]["URI"])
+
 
 def _capture_signed_url(mod_id: int, file_id: int, *, game: str, timeout: float) -> tuple[str, str]:
     """Drive the user's Chrome to click `Slow download` and capture the signed URL."""
@@ -148,8 +170,9 @@ def _capture_signed_url(mod_id: int, file_id: int, *, game: str, timeout: float)
 
 
 def _http_download(url: str, target: Path) -> None:
+    # Old files have raw spaces in the CDN path. urllib rejects them.
     req = urllib.request.Request(
-        url,
+        urllib.parse.quote(url, safe=":/?&=%+~"),
         headers={
             "User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) {DEFAULT_USER_AGENT}",
         },
@@ -180,12 +203,19 @@ def _api_get(path: str, api_key: str, timeout: int = 30):
         raise RuntimeError(f"HTTP {e.code} on {path}: {body}") from e
 
 
-def _resolve_api_key() -> str:
+def _find_api_key() -> str:
     key = (os.environ.get("NEXUS_API_KEY") or "").strip()
     if key:
         return key
     if API_KEY_FILE.exists():
         return API_KEY_FILE.read_text(encoding="utf-8").strip()
+    return ""
+
+
+def _resolve_api_key() -> str:
+    key = _find_api_key()
+    if key:
+        return key
     msg = (
         "Nexus API key not found. Set NEXUS_API_KEY or write your personal key to "
         f"{API_KEY_FILE}. Generate one at https://www.nexusmods.com/users/myaccount?tab=api%20access"
